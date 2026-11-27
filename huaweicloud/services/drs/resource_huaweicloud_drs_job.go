@@ -26,8 +26,9 @@ import (
 )
 
 var notFoundErrCode = []string{
-	"DRS.M00289", // non exist
-	"DRS.M05004", // deleted
+	"DRS.M00289",   // non exist
+	"DRS.M05004",   // deleted
+	"DRS.10000039", // job already deleted, query failed
 }
 
 // @API DRS POST /v3/{project_id}/jobs/batch-status
