@@ -28,11 +28,11 @@ resource "huaweicloud_identityv5_oidc_provider" "test" {
 
 The following arguments are supported:
 
-* `name` - (Required, ForceNew, String) Specifies the name of the OIDC identity provider.  
+* `name` - (Required, String, ForceNew) Specifies the name of the OIDC identity provider.  
   The name consists of `1` to `64` characters.  
   Only letters, digits, underscores (_) and hyphens (-) are allowed.
 
-* `url` - (Required, ForceNew, String) Specifies the URL of the OIDC identity provider.  
+* `url` - (Required, String, ForceNew) Specifies the URL of the OIDC identity provider.  
   The value corresponds to the `issuer` field in the OpenID Connect metadata document
   (`https://{base URL}/.well-known/openid-configuration`) of the identity provider,
   and contains `1` to `255` characters.
@@ -40,15 +40,14 @@ The following arguments are supported:
 * `description` - (Optional, String) Specifies the description of the OIDC identity provider.  
   The maximum length is `255` characters, cannot includes these special characters: `@#$%^&*<>"`.
 
-* `client_ids` - (Required, Set) Specifies the list of client IDs registered in the OIDC identity provider.  
+* `client_ids` - (Required, List) Specifies the list of client IDs registered in the OIDC identity provider.  
   A maximum of `100` client IDs can be configured, and each client ID contains `1` to `255` characters.  
   When modified, the added or removed client IDs are updated separately.
 
-* `thumbprints` - (Optional, Set) Specifies the list of server certificate fingerprints of the OIDC identity provider.  
-  The fingerprint is the SHA-1 hash of the top-intermediate CA certificate of the JWKS endpoint of the identity  
-  provider.
-  If this parameter is not specified, IAM automatically obtains the CA certificate fingerprint of the JWKS endpoint.  
-  When modified, the list is replaced entirely.  
+* `thumbprints` - (Optional, List) Specifies the list of server certificate fingerprints of the OIDC provider.  
+   The fingerprint is the SHA-1 hash of the top-intermediate CA certificate in the JWKS endpoint of the provider.  
+  If this parameter is not specified, IAM automatically obtains the CA certificate fingerprint of the JWKS endpoint.
+  When modified, the list is replaced entirely.
 
 * `tags` - (Optional, Map) Specifies the key/value pairs to associate with the OIDC identity provider.
 

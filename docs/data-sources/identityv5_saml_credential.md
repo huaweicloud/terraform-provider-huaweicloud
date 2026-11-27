@@ -3,7 +3,7 @@ subcategory: "IAM"
 layout: "huaweicloud"
 page_title: "HuaweiCloud: huaweicloud_identityv5_saml_credential"
 description: |-
-  Use this data source to obtain the temporary security credentials by assuming a trust agency with a SAML authentication response.
+  Use this data source to obtain the temporary security credentials by assuming a trust agency with a SAML response.
 ---
 
 # huaweicloud_identityv5_saml_credential
@@ -11,9 +11,10 @@ description: |-
 Use this data source to obtain the temporary security credentials by assuming a trust agency with a SAML
 authentication response (API: `POST /v5/agencies/assume-with-saml`).
 
--> Before using this data source, you need to:
-  <br/>1. Create a SAML identity provider within IAM v5.
-  <br/>2. Create a trust agency whose trust principal is the SAML identity provider.
+Before using this data source, you need to:
+
+1. Create a SAML identity provider within IAM v5.
+2. Create a trust agency whose trust principal is the SAML identity provider.
 
 -> The temporary security credentials are refreshed every time `terraform plan` or `terraform apply` runs, and they
 will expire according to the `credentials.0.expiration` attribute. Please use them in the scenarios where the
@@ -39,8 +40,8 @@ The following arguments are supported:
 * `region` - (Optional, String) Specifies the region in which to query the resource.
   If omitted, the provider-level region will be used.
 
-* `saml_assertion` - (Required, String, Sensitive) Specifies the base64 encoded SAML authentication response
-  (assertion) issued by the SAML identity provider. The value contains 4 to 100,000 characters.
+* `saml_assertion` - (Required, String, Sensitive) Specifies the base64 encoded SAML authentication response.
+  The assertion is issued by the SAML identity provider, and the value contains 4 to 100,000 characters.
 
 * `agency_urn` - (Required, String) Specifies the uniform resource name of the trust agency to be assumed, in the
   format of `iam::{account_id}:agency:{agency_name}`.
@@ -71,7 +72,8 @@ In addition to all arguments above, the following attributes are exported:
 
 * `subject` - The value of the NameID element of the Subject element in the SAML assertion.
 
-* `subject_type` - The format of the NameID, defined by the Format attribute of the NameID element in the SAML assertion.
+* `subject_type` - The format of the NameID, defined by the Format attribute of the NameID element.
+  The element is defined in the SAML assertion.
 
 * `issuer` - The value of the Issuer element in the SAML assertion.
 
