@@ -21,7 +21,7 @@ var poolBindingNonUpdatableParams = []string{
 	"name", "namespace", "annotations", "labels", "finalizers", "generate_name",
 	"owner_references",
 	"pool_ref", "pool_ref.*.id",
-	"target_ref", "target_ref.*.group", "target_ref.*.kind,name", "target_ref.*.namespace", "target_ref.*.port",
+	"target_ref", "target_ref.*.group", "target_ref.*.kind", "target_ref.*.name", "target_ref.*.namespace", "target_ref.*.port",
 	"api_version", "kind",
 }
 
@@ -115,21 +115,20 @@ func ResourceV2PoolBinding() *schema.Resource {
 			},
 			"pool_ref": {
 				Type:     schema.TypeList,
-				Optional: true,
+				Required: true,
 				MaxItems: 1,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"id": {
 							Type:     schema.TypeString,
-							Optional: true,
-							Computed: true,
+							Required: true,
 						},
 					},
 				},
 			},
 			"target_ref": {
 				Type:     schema.TypeList,
-				Optional: true,
+				Required: true,
 				MaxItems: 1,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{

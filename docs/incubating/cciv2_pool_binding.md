@@ -62,10 +62,11 @@ The following arguments are supported:
 * `owner_references` - (Optional, List, NonUpdatable) Specifies the owner references.
   The [owner_references](#owner_references) structure is documented below.
 
-* `pool_ref` - (Optional, List, NonUpdatable) Specifies the pool ref.
+* `pool_ref` - (Required, List, NonUpdatable) Specifies the pool ref.
+  The ELB backend server group must be in the same VPC as the target specified by `target_ref`.
   The [pool_ref](#pool_ref) structure is documented below.
 
-* `target_ref` - (Optional, List, NonUpdatable) Specifies the target ref.
+* `target_ref` - (Required, List, NonUpdatable) Specifies the target ref.
   The [target_ref](#target_ref) structure is documented below.
 
 <a name="owner_references"></a>
@@ -86,7 +87,7 @@ The `owner_references` block supports:
 <a name="pool_ref"></a>
 The `pool_ref` block supports:
 
-* `id` - (Optional, String, NonUpdatable) Specifies the ID of the ELB backend server group.
+* `id` - (Required, String, NonUpdatable) Specifies the ID of the ELB backend server group.
 
 <a name="target_ref"></a>
 The `target_ref` block supports:
