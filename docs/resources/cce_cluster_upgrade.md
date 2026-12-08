@@ -215,6 +215,14 @@ In addition to all arguments above, the following attributes are exported:
 
 * `id` - The resource ID in UUID format.
 
+* `workflow_id` - The ID of the workflow that orchestrates the current upgrade task.
+  An interrupted upgrade is resumed on the same workflow, so the stages that already succeeded are not
+  executed again by the next apply.
+
+* `workflow_status` - The phase of the upgrade workflow.
+  The value can be **Init**, **Queuing**, **Running**, **Success**, **Cancel** or **Pending**.
+  **Pending** means a stage has failed and the next apply will resume it.
+
 ## Timeouts
 
 This resource provides the following timeouts configuration options:
