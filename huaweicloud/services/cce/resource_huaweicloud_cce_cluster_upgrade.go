@@ -48,6 +48,7 @@ var clusterUpgradeNonUpdatableParams = []string{"cluster_id", "target_version", 
 	"skipped_check_item_list.*.resource_selector.*.values",
 	"skipped_check_item_list.*.resource_selector.*.operator",
 	"is_only_upgrade",
+	"is_postcheck",
 }
 
 const (
@@ -56,9 +57,7 @@ const (
 	workflowPhaseRunning = "Running"
 	workflowPhaseSuccess = "Success"
 	workflowPhaseFailed  = "Failed"
-	workflowPhaseCancel  = "Cancel"
 	workflowPhasePending = "Pending"
-	workflowPhasePause   = "Pause"
 
 	upgradePointPreCheck  = "PreCheck"
 	upgradePointSnapshot  = "Snapshot"
@@ -90,6 +89,12 @@ const (
 	postCheckMaxAttempts    = 8
 	postCheckInitialBackoff = 5 * time.Second
 	postCheckMaxBackoff     = 60 * time.Second
+
+	// postCheckReadyTimeout bounds the wait for the upgrade task to be bound to the Cluster point of
+	// the workflow. The server was measured to need up to about three minutes to reflect the finished
+	// upgrade stage, so the budget keeps more than twice that as the margin for a slow cluster, and it
+	// stays independent of the create timeout instead of sharing the whole of it.
+	postCheckReadyTimeout = 10 * time.Minute
 )
 
 func ResourceClusterUpgrade() *schema.Resource {
@@ -258,7 +263,8 @@ func ResourceClusterUpgrade() *schema.Resource {
 				Computed: true,
 			},
 			// The phase of the upgrade workflow. Possible values are: Init, Queuing, Running, Success,
-			// Cancel and Pending. A failed stage is reported as Pending.
+			// Failed, Cancel and Pending. Pending means that one stage of the workflow has failed and
+			// the next apply resumes it, while Failed is a workflow phase the server may report as well.
 			"workflow_status": {
 				Type:     schema.TypeString,
 				Computed: true,
@@ -276,12 +282,12 @@ func ResourceClusterUpgrade() *schema.Resource {
 func buildClusterUpgradeCreateOpts(d *schema.ResourceData, targetVersion string) (map[string]interface{}, error) {
 	nodeOrder, err := buildClusterUpgradeNodeOrderOpts(d)
 	if err != nil {
-		return nil, fmt.Errorf("error building node_order Opts: %s", err)
+		return nil, fmt.Errorf("error building node_order Opts: %w", err)
 	}
 
 	addons, err := buildClusterUpgradeAddonsOpts(d)
 	if err != nil {
-		return nil, fmt.Errorf("error building addons Opts: %s", err)
+		return nil, fmt.Errorf("error building addons Opts: %w", err)
 	}
 
 	result := map[string]interface{}{
@@ -300,18 +306,18 @@ func buildClusterUpgradeCreateOpts(d *schema.ResourceData, targetVersion string)
 		},
 	}
 
-	// The resource always executes the pre-check itself before triggering the upgrade, and the server
-	// binds the upgrade task to the Cluster point of the workflow only when this flag is set. Without
-	// the binding the post-check can never pass, so the flag defaults to true.
-	isOnlyUpgrade := true
-	if v, ok := d.GetOk("is_only_upgrade"); ok {
+	// The server binds the upgrade task to the Cluster point of the workflow only when this flag is set,
+	// and the post-check needs that binding. Without the post-check the flag keeps the previous
+	// behaviour: it is sent only when the user sets it explicitly.
+	if d.Get("is_postcheck").(bool) {
+		result["spec"].(map[string]interface{})["clusterUpgradeAction"].(map[string]interface{})["isOnlyUpgrade"] = true
+	} else if v, ok := d.GetOk("is_only_upgrade"); ok {
 		parsed, err := strconv.ParseBool(v.(string))
 		if err != nil {
-			return nil, fmt.Errorf("error parsing the is_only_upgrade field: %s", err)
+			return nil, fmt.Errorf("error parsing the is_only_upgrade field: %w", err)
 		}
-		isOnlyUpgrade = parsed
+		result["spec"].(map[string]interface{})["clusterUpgradeAction"].(map[string]interface{})["isOnlyUpgrade"] = parsed
 	}
-	result["spec"].(map[string]interface{})["clusterUpgradeAction"].(map[string]interface{})["isOnlyUpgrade"] = isOnlyUpgrade
 
 	return result, nil
 }
@@ -467,6 +473,18 @@ func resourceClusterUpgradeCreate(ctx context.Context, d *schema.ResourceData, m
 		return diag.Errorf("error building the parameters of the CCE cluster upgrade: %s", err)
 	}
 
+	// The server binds the upgrade task to the Cluster point of the workflow only when isOnlyUpgrade is
+	// true. An explicit false still upgrades the cluster, but the post-check then waits for a binding
+	// that never appears, so the combination is refused while nothing has been triggered yet.
+	if d.Get("is_postcheck").(bool) {
+		if v, ok := d.GetOk("is_only_upgrade"); ok && v.(string) == "false" {
+			return diag.Errorf(`the is_postcheck parameter cannot be enabled while is_only_upgrade is ` +
+				`explicitly set to "false": the server does not bind the upgrade task to the Cluster point ` +
+				`of the upgrade workflow in that combination, so the post-check can never pass. Remove ` +
+				`is_only_upgrade or set it to "true" to enable the post-check`)
+		}
+	}
+
 	// Wait for the cce cluster to become available
 	clusterID := d.Get("cluster_id").(string)
 	stateCluster := &retry.StateChangeConf{
@@ -486,18 +504,19 @@ func resourceClusterUpgradeCreate(ctx context.Context, d *schema.ResourceData, m
 	targetVersion := d.Get("target_version").(string)
 
 	// Resume the interrupted upgrade on the existing workflow, or create a new one.
-	workflow, err := prepareClusterUpgradeWorkflow(client, clusterID, currentVersion, targetVersion)
+	workflow, err := prepareClusterUpgradeWorkflow(client, clusterID, currentVersion, targetVersion,
+		d.Get("is_postcheck").(bool))
 	if err != nil {
 		return diag.Errorf("error preparing the CCE cluster upgrade workflow: %s", err)
 	}
 
-	exactCurrentVersion := utils.PathSearch("spec.clusterVersion", workflow, "").(string)
-	exactTargetVersion := utils.PathSearch("spec.targetVersion", workflow, "").(string)
+	exactCurrentVersion := workflow.Spec.ClusterVersion
+	exactTargetVersion := workflow.Spec.TargetVersion
 	if exactCurrentVersion == "" || exactTargetVersion == "" {
-		return diag.Errorf("unable to get clusterVersion or targetVersion in workflow response: %#v", workflow)
+		return diag.Errorf("unable to get clusterVersion or targetVersion in workflow response: %#v", *workflow)
 	}
-	if workflowID := utils.PathSearch("metadata.uid", workflow, "").(string); workflowID != "" {
-		if err := d.Set("workflow_id", workflowID); err != nil {
+	if workflow.Metadata.UID != "" {
+		if err := d.Set("workflow_id", workflow.Metadata.UID); err != nil {
 			log.Printf("[WARN] error setting the workflow_id attribute: %s", err)
 		}
 	}
@@ -565,9 +584,11 @@ func resourceClusterUpgradeCreate(ctx context.Context, d *schema.ResourceData, m
 
 	// postcheck
 	if d.Get("is_postcheck").(bool) && !isUpgradePointSucceeded(workflow, upgradePointPostCheck) {
-		err = waitForPostCheckReady(ctx, client, clusterID, d.Timeout(schema.TimeoutCreate))
+		err = waitForPostCheckReady(ctx, client, clusterID, workflow.Metadata.UID, exactTargetVersion,
+			postCheckReadyTimeout)
 		if err != nil {
-			return diag.Errorf("error waiting for the cluster upgrade to be ready for the post-check: %s", err)
+			return diag.Errorf("error waiting for the CCE cluster upgrade to be ready for the post-check "+
+				"(bounded to %s): %s", postCheckReadyTimeout, err)
 		}
 
 		err = checkoutAfterUpgrade(ctx, client, clusterID, exactCurrentVersion, exactTargetVersion)
@@ -583,19 +604,67 @@ func resourceClusterUpgradeCreate(ctx context.Context, d *schema.ResourceData, m
 // version, otherwise a new workflow is created. The server rejects a new workflow while the previous
 // one has not been finished.
 func prepareClusterUpgradeWorkflow(client *golangsdk.ServiceClient, clusterID, currentVersion,
-	targetVersion string) (interface{}, error) {
+	targetVersion string, needPostCheck bool) (*upgradeWorkflow, error) {
 	workflows, err := listClusterUpgradeWorkflows(client, clusterID)
 	if err != nil {
 		return nil, err
 	}
 
 	if workflow := findResumableUpgradeWorkflow(workflows, currentVersion, targetVersion); workflow != nil {
-		log.Printf("[DEBUG] resuming the CCE cluster upgrade workflow %s",
-			utils.PathSearch("metadata.uid", workflow, "").(string))
+		log.Printf("[DEBUG] resuming the CCE cluster upgrade workflow %s", workflow.Metadata.UID)
 		return workflow, nil
 	}
 
+	// The upgrade already succeeded but the post-check did not: reuse that workflow to run the
+	// post-check only, instead of starting another upgrade of the same versions.
+	if needPostCheck {
+		if workflow := findWorkflowWithPendingPostCheck(workflows, currentVersion, targetVersion); workflow != nil {
+			log.Printf("[DEBUG] reusing the finished CCE cluster upgrade workflow %s to run the post-check",
+				workflow.Metadata.UID)
+			return workflow, nil
+		}
+	}
+
 	return createWorkflow(client, clusterID, currentVersion, targetVersion)
+}
+
+// findUpgradeWorkflowByUID returns the workflow with the given UID, or nil when it is absent.
+func findUpgradeWorkflowByUID(workflows []*upgradeWorkflow, uid string) *upgradeWorkflow {
+	if uid == "" {
+		return nil
+	}
+	for _, workflow := range workflows {
+		if workflow.Metadata.UID == uid {
+			return workflow
+		}
+	}
+	return nil
+}
+
+// findWorkflowWithPendingPostCheck returns the latest workflow of the requested versions whose
+// upgrade stage succeeded while its post-check stage did not. It only considers that single latest
+// match: when it is not reusable, an older workflow of the same versions is not considered either.
+func findWorkflowWithPendingPostCheck(workflows []*upgradeWorkflow, currentVersion,
+	targetVersion string) *upgradeWorkflow {
+	for i := len(workflows) - 1; i >= 0; i-- {
+		workflow := workflows[i]
+		if !isVersionMatched(targetVersion, workflow.Spec.TargetVersion) {
+			continue
+		}
+		if currentVersion != "" && !isVersionMatched(currentVersion, workflow.Spec.ClusterVersion) {
+			continue
+		}
+		if workflow.Status.Phase != workflowPhaseSuccess {
+			return nil
+		}
+
+		if !isUpgradePointSucceeded(workflow, upgradePointCluster) ||
+			isUpgradePointSucceeded(workflow, upgradePointPostCheck) {
+			return nil
+		}
+		return workflow
+	}
+	return nil
 }
 
 // createClusterUpgradeTask triggers a new upgrade task.
@@ -603,7 +672,7 @@ func createClusterUpgradeTask(client *golangsdk.ServiceClient, d *schema.Resourc
 	targetVersion string) (string, error) {
 	createOpts, err := buildClusterUpgradeCreateOpts(d, targetVersion)
 	if err != nil {
-		return "", fmt.Errorf("error building the parameters of the CCE cluster upgrade: %s", err)
+		return "", fmt.Errorf("error building the parameters of the CCE cluster upgrade: %w", err)
 	}
 
 	var (
@@ -664,9 +733,74 @@ func retryClusterUpgrade(client *golangsdk.ServiceClient, clusterID string) (str
 	return utils.PathSearch("metadata.uid", retryRespBody, "").(string), nil
 }
 
+// upgradePoint is one stage of an upgrade workflow.
+type upgradePoint struct {
+	TaskType        string `json:"taskType"`
+	Status          string `json:"status"`
+	TaskID          string `json:"taskID"`
+	ExpireTimeStamp string `json:"expireTimeStamp"`
+}
+
+// upgradeWorkflow is the part of the upgrade workflow response the resource depends on.
+type upgradeWorkflow struct {
+	Metadata struct {
+		UID string `json:"uid"`
+	} `json:"metadata"`
+	Spec struct {
+		ClusterVersion string `json:"clusterVersion"`
+		TargetVersion  string `json:"targetVersion"`
+	} `json:"spec"`
+	Status struct {
+		Phase         string         `json:"phase"`
+		PointStatuses []upgradePoint `json:"pointStatuses"`
+	} `json:"status"`
+}
+
+// parseUpgradeWorkflow is the single conversion from a raw workflow response to the typed form. A
+// failure is returned instead of being read as empty values, so an unexpected response stops the
+// operation with the decoding error as its cause.
+func parseUpgradeWorkflow(raw interface{}) (*upgradeWorkflow, error) {
+	rawJSON, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("error encoding the CCE cluster upgrade workflow response: %w", err)
+	}
+
+	var workflow upgradeWorkflow
+	if err := json.Unmarshal(rawJSON, &workflow); err != nil {
+		return nil, fmt.Errorf("error decoding the CCE cluster upgrade workflow response: %w", err)
+	}
+	return &workflow, nil
+}
+
+// parseUpgradeWorkflows converts the items of a workflow list response.
+func parseUpgradeWorkflows(items []interface{}) ([]*upgradeWorkflow, error) {
+	workflows := make([]*upgradeWorkflow, 0, len(items))
+	for _, item := range items {
+		workflow, err := parseUpgradeWorkflow(item)
+		if err != nil {
+			return nil, err
+		}
+		workflows = append(workflows, workflow)
+	}
+	return workflows, nil
+}
+
+// findUpgradePoint returns the stage with the requested type, nil when the workflow does not carry it.
+func findUpgradePoint(workflow *upgradeWorkflow, pointType string) *upgradePoint {
+	if workflow == nil {
+		return nil
+	}
+	for i := range workflow.Status.PointStatuses {
+		if workflow.Status.PointStatuses[i].TaskType == pointType {
+			return &workflow.Status.PointStatuses[i]
+		}
+	}
+	return nil
+}
+
 // listClusterUpgradeWorkflows queries all upgrade workflows of a cluster. The server returns the
 // items sorted by creation time in ascending order, so the latest workflow is the last element.
-func listClusterUpgradeWorkflows(client *golangsdk.ServiceClient, clusterID string) ([]interface{}, error) {
+func listClusterUpgradeWorkflows(client *golangsdk.ServiceClient, clusterID string) ([]*upgradeWorkflow, error) {
 	listHttpUrl := "api/v3/projects/{project_id}/clusters/{cluster_id}/operation/upgradeworkflows"
 	listPath := client.Endpoint + listHttpUrl
 	listPath = strings.ReplaceAll(listPath, "{project_id}", client.ProjectID)
@@ -689,11 +823,11 @@ func listClusterUpgradeWorkflows(client *golangsdk.ServiceClient, clusterID stri
 	if !ok {
 		return nil, fmt.Errorf("unable to parse the workflow list from the response")
 	}
-	return items, nil
+	return parseUpgradeWorkflows(items)
 }
 
 // getClusterUpgradeWorkflow queries the detail of a specified upgrade workflow.
-func getClusterUpgradeWorkflow(client *golangsdk.ServiceClient, clusterID, workflowID string) (interface{}, error) {
+func getClusterUpgradeWorkflow(client *golangsdk.ServiceClient, clusterID, workflowID string) (*upgradeWorkflow, error) {
 	getHttpUrl := "api/v3/projects/{project_id}/clusters/{cluster_id}/operation/upgradeworkflows/{workflow_id}"
 	getPath := client.Endpoint + getHttpUrl
 	getPath = strings.ReplaceAll(getPath, "{project_id}", client.ProjectID)
@@ -707,7 +841,12 @@ func getClusterUpgradeWorkflow(client *golangsdk.ServiceClient, clusterID, workf
 	if err != nil {
 		return nil, err
 	}
-	return utils.FlattenResponse(getResp)
+
+	workflowBody, err := utils.FlattenResponse(getResp)
+	if err != nil {
+		return nil, err
+	}
+	return parseUpgradeWorkflow(workflowBody)
 }
 
 // isVersionMatched reports whether the recorded version matches the requested one. The server
@@ -727,44 +866,40 @@ func isVersionMatched(requested, recorded string) bool {
 // findResumableUpgradeWorkflow returns the latest workflow that targets the requested version and is
 // still resumable. The server refuses to create a new workflow while the previous one is neither
 // succeeded nor cancelled, so an interrupted upgrade must be resumed on the existing workflow.
-func findResumableUpgradeWorkflow(workflows []interface{}, currentVersion, targetVersion string) interface{} {
+func findResumableUpgradeWorkflow(workflows []*upgradeWorkflow, currentVersion, targetVersion string) *upgradeWorkflow {
 	for i := len(workflows) - 1; i >= 0; i-- {
 		workflow := workflows[i]
-		if !isVersionMatched(targetVersion, utils.PathSearch("spec.targetVersion", workflow, "").(string)) {
+		if !isVersionMatched(targetVersion, workflow.Spec.TargetVersion) {
 			continue
 		}
 		// The server requires the requested versions to match the recorded ones, so a workflow started
 		// from another version is not reused.
-		if currentVersion != "" &&
-			!isVersionMatched(currentVersion, utils.PathSearch("spec.clusterVersion", workflow, "").(string)) {
+		if currentVersion != "" && !isVersionMatched(currentVersion, workflow.Spec.ClusterVersion) {
 			continue
 		}
-		switch utils.PathSearch("status.phase", workflow, "").(string) {
+		// The list is ordered by creation time, so the first workflow that matches the requested
+		// versions is the latest one for them. When it is already in a terminal phase, the upgrade it
+		// records is over, and an older failed workflow of the same versions must not be resumed.
+		switch workflow.Status.Phase {
 		case workflowPhaseInit, workflowPhaseQueuing, workflowPhaseRunning, workflowPhasePending, workflowPhaseFailed:
 			return workflow
 		}
+		return nil
 	}
 	return nil
 }
 
 // getUpgradePointStatus returns the status and the task ID of a specified stage in the workflow.
-func getUpgradePointStatus(workflow interface{}, pointType string) (string, string) {
-	points, ok := utils.PathSearch("status.pointStatuses", workflow, make([]interface{}, 0)).([]interface{})
-	if !ok {
+func getUpgradePointStatus(workflow *upgradeWorkflow, pointType string) (string, string) {
+	point := findUpgradePoint(workflow, pointType)
+	if point == nil {
 		return "", ""
 	}
-
-	for _, point := range points {
-		if utils.PathSearch("taskType", point, "").(string) != pointType {
-			continue
-		}
-		return utils.PathSearch("status", point, "").(string), utils.PathSearch("taskID", point, "").(string)
-	}
-	return "", ""
+	return point.Status, point.TaskID
 }
 
 // isUpgradePointSucceeded reports whether the specified stage has already been executed successfully.
-func isUpgradePointSucceeded(workflow interface{}, pointType string) bool {
+func isUpgradePointSucceeded(workflow *upgradeWorkflow, pointType string) bool {
 	status, _ := getUpgradePointStatus(workflow, pointType)
 	return status == workflowPhaseSuccess
 }
@@ -772,7 +907,7 @@ func isUpgradePointSucceeded(workflow interface{}, pointType string) bool {
 // shouldRunPreCheck reports whether the pre-check stage must be triggered before the upgrade. The
 // pre-check is never triggered once the upgrade stage carries a task: the server refuses a new
 // pre-check in that case, and the upgrade task is resumed by the retry interface instead.
-func shouldRunPreCheck(workflow interface{}) bool {
+func shouldRunPreCheck(workflow *upgradeWorkflow) bool {
 	if _, taskID := getUpgradePointStatus(workflow, upgradePointCluster); taskID != "" {
 		return false
 	}
@@ -782,7 +917,7 @@ func shouldRunPreCheck(workflow interface{}) bool {
 
 // resolveUpgradeAction decides how the upgrade stage is driven from the state recorded in the workflow.
 // A stage that already carries a task is never triggered again, it is either resumed or waited for.
-func resolveUpgradeAction(workflow interface{}) (upgradeAction, string) {
+func resolveUpgradeAction(workflow *upgradeWorkflow) (upgradeAction, string) {
 	status, taskID := getUpgradePointStatus(workflow, upgradePointCluster)
 	if status == workflowPhaseSuccess {
 		return upgradeActionWait, taskID
@@ -802,43 +937,33 @@ func resolveUpgradeAction(workflow interface{}) (upgradeAction, string) {
 // isUpgradePointExpired reports whether the deadline of the specified stage has passed. The server
 // keeps a pre-check result valid for one hour and refuses to start an upgrade with an expired one,
 // so the pre-check has to be executed again in that case.
-func isUpgradePointExpired(workflow interface{}, pointType string) bool {
-	points, ok := utils.PathSearch("status.pointStatuses", workflow, make([]interface{}, 0)).([]interface{})
-	if !ok {
+func isUpgradePointExpired(workflow *upgradeWorkflow, pointType string) bool {
+	point := findUpgradePoint(workflow, pointType)
+	if point == nil || point.ExpireTimeStamp == "" {
 		return false
 	}
 
-	for _, point := range points {
-		if utils.PathSearch("taskType", point, "").(string) != pointType {
-			continue
-		}
-		expireAtRaw := utils.PathSearch("expireTimeStamp", point, "").(string)
-		if expireAtRaw == "" {
-			return false
-		}
-		expireAt, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", expireAtRaw)
-		if err != nil {
-			log.Printf("[WARN] unable to parse the expire time of the %s stage: %s", pointType, err)
-			return false
-		}
-		return time.Now().After(expireAt)
+	expireAt, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", point.ExpireTimeStamp)
+	if err != nil {
+		log.Printf("[WARN] unable to parse the expire time of the %s stage: %s", pointType, err)
+		return false
 	}
-	return false
+	return time.Now().After(expireAt)
 }
 
 // validateClusterUpgradeParameters validates the parameters that are parsed locally before any
 // backend operation is triggered, so an invalid request does not leave a useless workflow behind.
 func validateClusterUpgradeParameters(d *schema.ResourceData) error {
 	if _, err := buildClusterUpgradeNodeOrderOpts(d); err != nil {
-		return fmt.Errorf("error building node_order Opts: %s", err)
+		return fmt.Errorf("error building node_order Opts: %w", err)
 	}
 	if _, err := buildClusterUpgradeAddonsOpts(d); err != nil {
-		return fmt.Errorf("error building addons Opts: %s", err)
+		return fmt.Errorf("error building addons Opts: %w", err)
 	}
 	return nil
 }
 
-func createWorkflow(client *golangsdk.ServiceClient, clusterID, currentVersion, targetVersion string) (interface{}, error) {
+func createWorkflow(client *golangsdk.ServiceClient, clusterID, currentVersion, targetVersion string) (*upgradeWorkflow, error) {
 	workflowHttpUrl := "api/v3/projects/{project_id}/clusters/{cluster_id}/operation/upgradeworkflows"
 	workflowPath := client.Endpoint + workflowHttpUrl
 	workflowPath = strings.ReplaceAll(workflowPath, "{project_id}", client.ProjectID)
@@ -861,7 +986,11 @@ func createWorkflow(client *golangsdk.ServiceClient, clusterID, currentVersion, 
 		return nil, fmt.Errorf("error preccheck CCE cluster: %s", err)
 	}
 
-	return utils.FlattenResponse(workflowResp)
+	workflowBody, err := utils.FlattenResponse(workflowResp)
+	if err != nil {
+		return nil, err
+	}
+	return parseUpgradeWorkflow(workflowBody)
 }
 
 func createPreCheck(client *golangsdk.ServiceClient, clusterID, currentVersion, targetVersion string,
@@ -906,7 +1035,8 @@ func clusterPreCheckForStateCompleted(ctx context.Context, client *golangsdk.Ser
 	return err
 }
 
-// isClientError reports whether the error is a client-side failure (4xx), which is never retried.
+// isClientError reports whether the error is a client-side failure that another attempt cannot fix.
+// The timeout (408) and rate limit (429) codes are deliberately absent: both are transient.
 func isClientError(err error) bool {
 	var (
 		err400 golangsdk.ErrDefault400
@@ -914,24 +1044,23 @@ func isClientError(err error) bool {
 		err403 golangsdk.ErrDefault403
 		err404 golangsdk.ErrDefault404
 		err405 golangsdk.ErrDefault405
-		err408 golangsdk.ErrDefault408
 		err409 golangsdk.ErrDefault409
-		err429 golangsdk.ErrDefault429
 	)
 	return errors.As(err, &err400) || errors.As(err, &err401) || errors.As(err, &err403) ||
-		errors.As(err, &err404) || errors.As(err, &err405) || errors.As(err, &err408) ||
-		errors.As(err, &err409) || errors.As(err, &err429)
+		errors.As(err, &err404) || errors.As(err, &err405) || errors.As(err, &err409)
 }
 
-// isTransientError reports whether the error is a transient server-side failure that can be retried
-// on the next poll. The gateway may produce a status (such as 504) that has no dedicated error type,
-// so the response code is checked as well. Client errors (4xx) are never retried.
-func isTransientError(err error) bool {
+// classifyRetry reports whether the error is worth another attempt: a server-side failure (5xx) or a
+// network error is retryable, while a client-side failure (4xx) is not. The gateway may produce a
+// status (such as 504) that has no dedicated error type, so the response code is checked as well.
+func classifyRetry(err error) bool {
 	if err == nil {
 		return false
 	}
 
 	var (
+		err408  golangsdk.ErrDefault408
+		err429  golangsdk.ErrDefault429
 		err500  golangsdk.ErrDefault500
 		err502  golangsdk.ErrDefault502
 		err503  golangsdk.ErrDefault503
@@ -939,6 +1068,9 @@ func isTransientError(err error) bool {
 		netErr  net.Error
 	)
 	switch {
+	case errors.As(err, &err408), errors.As(err, &err429):
+		// A request timeout or a rate limit is transient: wait for the next poll instead of failing.
+		return true
 	case errors.As(err, &err500), errors.As(err, &err502), errors.As(err, &err503):
 		return true
 	case errors.As(err, &respErr):
@@ -947,6 +1079,19 @@ func isTransientError(err error) bool {
 		return false
 	case errors.As(err, &netErr):
 		return true
+	}
+
+	return false
+}
+
+// isTransientError reports whether a failed poll can be retried on the next poll. Besides the common
+// classification, the transport may report a reset connection as a plain text error.
+func isTransientError(err error) bool {
+	if classifyRetry(err) {
+		return true
+	}
+	if err == nil || isClientError(err) {
+		return false
 	}
 
 	return strings.Contains(err.Error(), "connection reset by peer")
@@ -1040,26 +1185,13 @@ func collectUpgradeFailures(task interface{}) string {
 }
 
 // isPostCheckRetryable reports whether the failed confirmation can be retried. Only a server-side
-// failure is retryable: the server answers HTTP 500 with CCE_CM.0101 while its own state is still
-// being synchronized right after the upgrade, and a gateway timeout is transient as well. A client
-// error is never retried.
+// failure or a network error is retryable: the server answers HTTP 500 with CCE_CM.0101 while its own
+// state is still being synchronized right after the upgrade. A client error is never retried.
 func isPostCheckRetryable(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	var (
-		err500  golangsdk.ErrDefault500
-		err502  golangsdk.ErrDefault502
-		err503  golangsdk.ErrDefault503
-		respErr golangsdk.ErrUnexpectedResponseCode
-	)
-	switch {
-	case errors.As(err, &err500), errors.As(err, &err502), errors.As(err, &err503):
+	if classifyRetry(err) {
 		return true
-	case errors.As(err, &respErr):
-		return respErr.Actual >= 500 && respErr.Actual < 600
-	case isClientError(err):
+	}
+	if err == nil || isClientError(err) {
 		return false
 	}
 
@@ -1206,8 +1338,8 @@ func createSnapshot(client *golangsdk.ServiceClient, clusterID string) (interfac
 // waitForPostCheckReady waits until the latest workflow reports the upgrade stage as succeeded. The
 // post-check validates the Cluster point of the workflow snapshot rather than the upgrade task itself,
 // so the workflow has to reflect the finished stage before the post-check is triggered.
-func waitForPostCheckReady(ctx context.Context, client *golangsdk.ServiceClient, clusterID string,
-	t time.Duration) error {
+func waitForPostCheckReady(ctx context.Context, client *golangsdk.ServiceClient, clusterID, workflowID,
+	targetVersion string, t time.Duration) error {
 	transientErrors := 0
 	stateConf := &retry.StateChangeConf{
 		Pending: []string{"PENDING"},
@@ -1224,7 +1356,20 @@ func waitForPostCheckReady(ctx context.Context, client *golangsdk.ServiceClient,
 				return nil, "PENDING", nil
 			}
 
-			workflow := workflows[len(workflows)-1]
+			// Check the workflow the upgrade was recorded on. Another workflow of a different version
+			// may be newer, and its binding says nothing about this one.
+			workflow := findUpgradeWorkflowByUID(workflows, workflowID)
+			if workflow == nil {
+				if workflowID != "" {
+					// The recorded workflow is not listed yet, or is not listed any more. Judging another
+					// workflow here would mix up two different upgrades, so keep waiting.
+					return nil, "PENDING", nil
+				}
+				workflow = findLatestUpgradeWorkflowByVersion(workflows, targetVersion)
+			}
+			if workflow == nil {
+				return nil, "PENDING", nil
+			}
 			status, taskID := getUpgradePointStatus(workflow, upgradePointCluster)
 			switch {
 			case taskID == "":
@@ -1234,7 +1379,7 @@ func waitForPostCheckReady(ctx context.Context, client *golangsdk.ServiceClient,
 				return workflow, "COMPLETED", nil
 			case status == workflowPhaseFailed:
 				return workflow, status, fmt.Errorf("the upgrade stage of the workflow %s is failed",
-					utils.PathSearch("metadata.uid", workflow, "").(string))
+					workflow.Metadata.UID)
 			}
 			return workflow, "PENDING", nil
 		},
@@ -1400,9 +1545,9 @@ func getClusterUpgradeDetail(client *golangsdk.ServiceClient, clusterID, taskID 
 
 // findLatestUpgradeWorkflowByVersion returns the latest workflow that targets the specified version,
 // no matter whether it has been finished or not.
-func findLatestUpgradeWorkflowByVersion(workflows []interface{}, targetVersion string) interface{} {
+func findLatestUpgradeWorkflowByVersion(workflows []*upgradeWorkflow, targetVersion string) *upgradeWorkflow {
 	for i := len(workflows) - 1; i >= 0; i-- {
-		if isVersionMatched(targetVersion, utils.PathSearch("spec.targetVersion", workflows[i], "").(string)) {
+		if isVersionMatched(targetVersion, workflows[i].Spec.TargetVersion) {
 			return workflows[i]
 		}
 	}
@@ -1419,7 +1564,7 @@ func resourceClusterUpgradeRead(_ context.Context, d *schema.ResourceData, meta 
 	clusterID := d.Get("cluster_id").(string)
 	workflowID := d.Get("workflow_id").(string)
 
-	var workflow interface{}
+	var workflow *upgradeWorkflow
 	if workflowID != "" {
 		workflow, err = getClusterUpgradeWorkflow(client, clusterID, workflowID)
 		if err != nil {
@@ -1450,13 +1595,13 @@ func resourceClusterUpgradeRead(_ context.Context, d *schema.ResourceData, meta 
 				clusterID)
 			return nil
 		}
-		workflowID = utils.PathSearch("metadata.uid", workflow, "").(string)
+		workflowID = workflow.Metadata.UID
 	}
 
 	if err := d.Set("workflow_id", workflowID); err != nil {
 		log.Printf("[WARN] error setting the workflow_id attribute: %s", err)
 	}
-	if err := d.Set("workflow_status", utils.PathSearch("status.phase", workflow, "").(string)); err != nil {
+	if err := d.Set("workflow_status", workflow.Status.Phase); err != nil {
 		log.Printf("[WARN] error setting the workflow_status attribute: %s", err)
 	}
 	return nil

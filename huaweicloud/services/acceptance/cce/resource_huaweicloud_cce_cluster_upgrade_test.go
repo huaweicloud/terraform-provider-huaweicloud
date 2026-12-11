@@ -3,6 +3,7 @@ package cce
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -50,7 +51,13 @@ func TestAccClusterUpgrade_isPostCheck_basic(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccClusterUpgrade_isPostCheck_basic(name),
-				// there is nothing to check, if no error occurred, that means the test is successful
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrSet("huaweicloud_cce_cluster_upgrade.test", "workflow_id"),
+					resource.TestCheckResourceAttrSet("huaweicloud_cce_cluster_upgrade.test", "workflow_status"),
+					resource.TestCheckResourceAttr("huaweicloud_cce_cluster_upgrade.test", "is_postcheck", "true"),
+					resource.TestMatchResourceAttr("huaweicloud_cce_cluster_upgrade.test", "workflow_status",
+						regexp.MustCompile(`^(Init|Queuing|Running|Success|Cancel|Pending|Failed)$`)),
+				),
 			},
 		},
 	})
@@ -59,6 +66,11 @@ func TestAccClusterUpgrade_isPostCheck_basic(t *testing.T) {
 func testAccClusterUpgrade_isPostCheck_basic(name string) string {
 	return fmt.Sprintf(`
 %[1]s
+
+# the IES zones are listed by the data source as well, and they have no node stock
+locals {
+  zones = [for z in data.huaweicloud_availability_zones.test.names : z if !can(regex("ies", z))]
+}
 
 resource "huaweicloud_cce_cluster_upgrade" "test" {
   depends_on = [huaweicloud_cce_node.test]
@@ -83,19 +95,35 @@ resource "huaweicloud_cce_cluster_upgrade" "test" {
     name = "AddonLimit"
   }
 }
-`, testAccClusterUpgrade_postCheckBase(name), name)
+`, testAccClusterUpgrade_base(clusterUpgradeBaseArgs{
+		name:           name,
+		clusterVersion: "v1.36",
+		nodeAZ:         clusterUpgradeNodeAZ(),
+		nodeFlavor:     clusterUpgradeNodeFlavor(),
+	}))
 }
 
-func testAccClusterUpgrade_postCheckBase(name string) string {
+// clusterUpgradeBaseArgs is the cluster and node configuration shared by the upgrade cases. The zone
+// and the flavor are passed in as HCL expressions because the post-check case drops the IES zones
+// from the zone list and the basic case takes the first zone of the data source.
+type clusterUpgradeBaseArgs struct {
+	name           string
+	clusterVersion string
+	nodeAZ         string
+	nodeFlavor     string
+	withNodePool   bool
+}
+
+func testAccClusterUpgrade_base(args clusterUpgradeBaseArgs) string {
+	var nodePool string
+	if args.withNodePool {
+		nodePool = testAccClusterUpgrade_nodePool(args)
+	}
+
 	return fmt.Sprintf(`
 %[1]s
 
 data "huaweicloud_availability_zones" "test" {}
-
-# the IES zones are listed by the data source as well, and they have no node stock
-locals {
-  zones = [for z in data.huaweicloud_availability_zones.test.names : z if !can(regex("ies", z))]
-}
 
 data "huaweicloud_compute_flavors" "test" {
   availability_zone = %[3]s
@@ -107,7 +135,7 @@ data "huaweicloud_compute_flavors" "test" {
 resource "huaweicloud_cce_cluster" "test" {
   name                   = "%[2]s"
   flavor_id              = "cce.s1.small"
-  cluster_version        = "v1.36"
+  cluster_version        = "%[5]s"
   vpc_id                 = huaweicloud_vpc.test.id
   subnet_id              = huaweicloud_vpc_subnet.test.id
   container_network_type = "overlay_l2"
@@ -140,7 +168,37 @@ resource "huaweicloud_cce_node" "test" {
     volumetype = "SSD"
   }
 }
-`, common.TestVpc(name), name, clusterUpgradeNodeAZ(), clusterUpgradeNodeFlavor())
+%[6]s
+`, common.TestVpc(args.name), args.name, args.nodeAZ, args.nodeFlavor, args.clusterVersion, nodePool)
+}
+
+func testAccClusterUpgrade_nodePool(args clusterUpgradeBaseArgs) string {
+	return fmt.Sprintf(`
+resource "huaweicloud_cce_node_pool" "test" {
+  cluster_id               = huaweicloud_cce_cluster.test.id
+  name                     = "%[1]s"
+  os                       = "EulerOS 2.9"
+  flavor_id                = %[2]s
+  initial_node_count       = 2
+  availability_zone        = %[3]s
+  password                 = "Test@1234"
+  scall_enable             = false
+  min_node_count           = 0
+  max_node_count           = 0
+  scale_down_cooldown_time = 0
+  priority                 = 0
+  type                     = "vm"
+
+  root_volume {
+    size       = 40
+    volumetype = "SSD"
+  }
+  data_volumes {
+    size       = 100
+    volumetype = "SSD"
+  }
+}
+`, args.name, args.nodeFlavor, args.nodeAZ)
 }
 
 func TestAccClusterUpgrade_basic(t *testing.T) {
@@ -161,84 +219,6 @@ func TestAccClusterUpgrade_basic(t *testing.T) {
 			},
 		},
 	})
-}
-
-func testAccClusterUpgrade_base(name string) string {
-	return fmt.Sprintf(`
-%[1]s
-
-data "huaweicloud_availability_zones" "test" {}
-
-data "huaweicloud_compute_flavors" "test" {
-  availability_zone = data.huaweicloud_availability_zones.test.names[0]
-  performance_type  = "normal"
-  cpu_core_count    = 2
-  memory_size       = 4
-}
-
-resource "huaweicloud_cce_cluster" "test" {
-  name                   = "%[2]s"
-  flavor_id              = "cce.s1.small"
-  cluster_version        = "v1.28"
-  vpc_id                 = huaweicloud_vpc.test.id
-  subnet_id              = huaweicloud_vpc_subnet.test.id
-  container_network_type = "overlay_l2"
-  container_network_cidr = "172.16.0.0/24"
-  service_network_cidr   = "172.17.0.0/16"
-
-  lifecycle {
-    ignore_changes = [
-      cluster_version
-    ]
-  }
-}
-
-resource "huaweicloud_cce_node" "test" {
-  count = 2
-
-  cluster_id        = huaweicloud_cce_cluster.test.id
-  name              = "%[2]s-${count.index}"
-  flavor_id         = data.huaweicloud_compute_flavors.test.ids[0]
-  availability_zone = data.huaweicloud_availability_zones.test.names[0]
-  password          = "Test@1234"
-
-  root_volume {
-    size       = 40
-    volumetype = "SSD"
-  }
-
-  data_volumes {
-    size       = 100
-    volumetype = "SSD"
-  }
-}
-
-resource "huaweicloud_cce_node_pool" "test" {
-  cluster_id               = huaweicloud_cce_cluster.test.id
-  name                     = "%[2]s"
-  os                       = "EulerOS 2.9"
-  flavor_id                = data.huaweicloud_compute_flavors.test.ids[0]
-  initial_node_count       = 2
-  availability_zone        = data.huaweicloud_availability_zones.test.names[0]
-  password                 = "Test@1234"
-  scall_enable             = false
-  min_node_count           = 0
-  max_node_count           = 0
-  scale_down_cooldown_time = 0
-  priority                 = 0
-  type                     = "vm"
-
-  root_volume {
-    size       = 40
-    volumetype = "SSD"
-  }
-  data_volumes {
-    size       = 100
-    volumetype = "SSD"
-  }
-}
-
-`, common.TestVpc(name), name)
 }
 
 func testAccClusterUpgrade_basic(name string) string {
@@ -288,5 +268,11 @@ resource "huaweicloud_cce_cluster_upgrade" "test" {
     "${huaweicloud_cce_node_pool.test.id}" = 2
   }
 }
-`, testAccClusterUpgrade_base(name), name)
+`, testAccClusterUpgrade_base(clusterUpgradeBaseArgs{
+		name:           name,
+		clusterVersion: "v1.28",
+		nodeAZ:         "data.huaweicloud_availability_zones.test.names[0]",
+		nodeFlavor:     "data.huaweicloud_compute_flavors.test.ids[0]",
+		withNodePool:   true,
+	}))
 }
