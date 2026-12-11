@@ -140,13 +140,18 @@ The following arguments are supported:
   A larger value indicates a higher priority.
 
 * `is_only_upgrade` - (Optional, String, NonUpdatable) Specifies whether to perform pre-upgrade checks during the cluster
-  upgrade process. The default is **false**, meaning pre-upgrade checks will be performed. If you called the pre-upgrade
-  check API in your cluster upgrade orchestration, setting this encapsulated field to **true** during the upgrade will
-  prevent an additional check from being performed. Value options: **true**, **false**.
+  upgrade process. When the parameter is not set, the field is not sent and the service keeps its own default, which
+  means the service performs the pre-upgrade check and the upgrade task is not bound to the **Cluster** point of the
+  upgrade workflow. Setting it to **true** lets the service skip its own check, because the resource has already run the
+  pre-check itself and reuses a successful result while it is still valid, and binds the upgrade task to the **Cluster**
+  point, which the post-check relies on. Setting it to **false** also leaves the **Cluster** point without a task.
+  Value options: **true**, **false**.
 
 * `is_snapshot` - (Optional, Bool, NonUpdatable) Specifies whether the cluster is snapshotted.
 
-* `is_postcheck` - (Optional, Bool, NonUpdatable) Specifies whether to run postcheck.
+* `is_postcheck` - (Optional, Bool, NonUpdatable) Specifies whether to run postcheck. Enabling it submits
+  `is_only_upgrade` as **true** so that the upgrade task is bound to the **Cluster** point of the upgrade workflow;
+  declaring it together with an explicit `is_only_upgrade = "false"` is rejected before the upgrade starts.
 
 <a name="addons"></a>
 The `addons` block supports:
@@ -217,14 +222,24 @@ In addition to all arguments above, the following attributes are exported:
 
 * `workflow_id` - The ID of the workflow that orchestrates the current upgrade task.
   An interrupted upgrade is resumed on the same workflow, so the stages that already succeeded are not
-  executed again by the next apply.
+  executed again. The resource records itself in the state as soon as the upgrade task is triggered, so a
+  failure that happens after that point, for example while waiting for the upgrade or the post-check to
+  complete, leaves the resource in the state and a plain apply will not run the workflow again. Remove it
+  from the state with `terraform state rm <this resource address>` and apply again, or apply with
+  `terraform apply -replace=<this resource address>` when its configuration is unchanged, to run the
+  remaining stages on the same workflow when a reusable workflow is still recorded, instead of starting a
+  new upgrade. Note that `-replace` is rejected at plan time together with a change of a non-updatable
+  argument, so changing one of them always requires removing the resource from the state first.
 
 * `workflow_status` - The phase of the upgrade workflow.
-  The value can be **Init**, **Queuing**, **Running**, **Success**, **Cancel** or **Pending**.
-  **Pending** means a stage has failed and the next apply will resume it.
+  The value can be **Init**, **Queuing**, **Running**, **Success**, **Cancel**, **Pending** or **Failed**.
+  **Pending** means a stage has failed and the workflow can be resumed, and **Failed** is a phase value that the
+  service may report for the workflow itself. Both are resumed on the same workflow, which resumes the failed
+  stage instead of starting a new one; see `workflow_id` above for how to trigger that once the resource is
+  recorded in the state.
 
 ## Timeouts
 
 This resource provides the following timeouts configuration options:
 
-* `create` - Default is 20 minutes.
+* `create` - Default is 60 minutes.
