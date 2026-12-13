@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 1.102.0 (Oct 13, 2026)
+
+BUG FIXES:
+
+* fix(cce): make cluster upgrade resumable and report real failures.
+* fix(cce): address the review comments and harden the upgrade workflow.
+* fix(cci): mark pool_ref and target_ref as required for cciv2 pool binding.
+
 ## 1.101.0 (Nov 27, 2026)
 
 ENHANCEMENTS:
