@@ -50,6 +50,14 @@
               "target_version": {
                 "type": "string",
                 "required": true
+              },
+              "workflow_id": {
+                "type": "string",
+                "computed": true
+              },
+              "workflow_status": {
+                "type": "string",
+                "computed": true
               }
             },
             "block_types": {
