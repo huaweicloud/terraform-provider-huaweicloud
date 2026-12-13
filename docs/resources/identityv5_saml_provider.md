@@ -71,7 +71,7 @@ In addition to all arguments above, the following attributes are exported:
 * `expires_at` - The expiration time of the SAML identity provider.
 
 * `private_keys` - The list of private keys managed by the SAML identity provider.
-  The [private_keys](#private_keys) structure is documented below.
+  The [private_keys](#private_keys_struct) structure is documented below.
 
 <a name="private_keys_struct"></a>
 The `private_keys` block supports:
