@@ -406,8 +406,8 @@ func buildUpdateInstanceInstanceChildBody(d *schema.ResourceData) map[string]int
 		"name":                           utils.ValueIgnoreEmpty(d.Get("name")),
 		"description":                    d.Get("description"),
 		"auto_accept_shared_attachments": utils.ValueIgnoreEmpty(d.Get("auto_accept_shared_attachments")),
-		"enable_default_propagation":     d.Get("auto_accept_shared_attachments"),
-		"enable_default_association":     d.Get("auto_accept_shared_attachments"),
+		"enable_default_propagation":     d.Get("enable_default_propagation"),
+		"enable_default_association":     d.Get("enable_default_association"),
 	}
 	if d.Get("enable_default_propagation").(bool) {
 		params["default_propagation_route_table_id"] = utils.ValueIgnoreEmpty(d.Get("default_propagation_route_table_id"))
