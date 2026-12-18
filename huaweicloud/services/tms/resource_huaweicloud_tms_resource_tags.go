@@ -227,7 +227,8 @@ func GetResourceTags(client *golangsdk.ServiceClient, d *schema.ResourceData) ([
 			if _, ok := err.(golangsdk.ErrDefault404); ok {
 				continue
 			}
-			return nil, fmt.Errorf("error query resource (%s) tags: %s", resourceId, err)
+			log.Printf("[ERROR] error querying tags for resource (%s): %s", resourceId, err)
+			return nil, err
 		}
 		actualTags := FlattenTagsToMap(resp)
 		same, diff := compareTwoTags(tagsInput, actualTags)

@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -436,7 +437,8 @@ func GetV3AclByDomainId(client *golangsdk.ServiceClient, aclType, domainId strin
 	case "api":
 		httpUrl = "v3.0/OS-SECURITYPOLICY/domains/{domain_id}/api-acl-policy"
 	default:
-		return nil, fmt.Errorf("invalid acl type: %s, should be console or api", aclType)
+		log.Printf("[ERROR] invalid acl type: %s, should be console or api", aclType)
+		return nil, errors.New("invalid acl type, should be console or api")
 	}
 
 	getPath := client.Endpoint + httpUrl

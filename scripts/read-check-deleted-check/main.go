@@ -34,6 +34,7 @@ var (
 		"resource_huaweicloud_aom_environment":                    true,
 		"resource_huaweicloud_apm_aksk":                           true,
 		"resource_huaweicloud_cbh_asset_agency_authorization":     true,
+		"resource_huaweicloud_cce_cluster_upgrade":                true,
 		"resource_huaweicloud_cdn_billing_option":                 true,
 		"resource_huaweicloud_css_manual_log_backup":              true,
 		"resource_huaweicloud_identity_acl":                       true,
