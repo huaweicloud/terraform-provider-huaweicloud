@@ -20,7 +20,10 @@ func TestAccFilterRules_basic(t *testing.T) {
 			acceptance.TestAccPreCheckDrsJobId(t)
 		},
 		ProviderFactories: acceptance.TestAccProviderFactories,
-		CheckDestroy:      nil,
+		// The filter rules are subordinate objects of a DRS job: deleting them
+		// does not destroy the job itself, and the rules cannot be queried
+		// independently without the job, so there is nothing to verify after destroy.
+		CheckDestroy: nil,
 		Steps: []resource.TestStep{
 			{
 				Config: testFilterRules_basic(),

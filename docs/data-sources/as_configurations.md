@@ -67,6 +67,19 @@ The `instance_config` block supports:
 
 * `security_group_ids` - An array of one or more security group IDs.
 
+* `tags` - The list of tags of the AS configuration. The [object](#instance_config_tags_object) structure is
+  documented below.
+
+* `tag_transmission_policy` - The tag transmission policy. **OVERRIDE** means using configuration tags when scaling out,
+  and **SUPPRESS** means using group tags.
+
+<a name="instance_config_tags_object"></a>
+The `tags` block supports:
+
+* `key` - The tag key.
+
+* `value` - The tag value.
+
 * `charging_mode` - The billing mode for ECS, the value can be **postPaid** or **spot**.
 
 * `flavor_priority_policy` - The priority policy used when there are multiple flavors

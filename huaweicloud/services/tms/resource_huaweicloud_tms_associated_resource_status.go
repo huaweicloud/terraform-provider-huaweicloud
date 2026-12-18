@@ -12,6 +12,7 @@ import (
 
 	"github.com/chnsz/golangsdk"
 
+	"github.com/huaweicloud/terraform-provider-huaweicloud/huaweicloud/common"
 	"github.com/huaweicloud/terraform-provider-huaweicloud/huaweicloud/config"
 	"github.com/huaweicloud/terraform-provider-huaweicloud/huaweicloud/utils"
 )
@@ -85,7 +86,14 @@ func resourceTmsAssociatedResourceStatusRead(_ context.Context, d *schema.Resour
 
 	status := utils.PathSearch("status", getRespBody, "").(string)
 	if status == "" {
-		return diag.Errorf("error retrieving TMS associated resource status: status is not found in API response")
+		// The status API returns an empty status when the associated resource
+		// tag inheritance has never been enabled, treat it as deleted.
+		return common.CheckDeletedDiag(d, golangsdk.ErrDefault404{
+			ErrUnexpectedResponseCode: golangsdk.ErrUnexpectedResponseCode{
+				Method: "GET",
+				URL:    getPath,
+			},
+		}, "error retrieving TMS associated resource status")
 	}
 
 	mErr := multierror.Append(
