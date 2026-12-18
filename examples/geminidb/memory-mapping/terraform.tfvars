@@ -1,0 +1,5 @@
+vpc_name               = "tf_test_mapping"
+subnet_name            = "tf_test_mapping"
+security_group_name    = "tf_test_mapping"
+rds_instance_name      = "tf_test_mapping"
+geminidb_instance_name = "tf_test_mapping"
