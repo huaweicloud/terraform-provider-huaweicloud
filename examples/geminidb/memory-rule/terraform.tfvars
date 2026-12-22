@@ -1,0 +1,10 @@
+vpc_name               = "tf_test_rule"
+subnet_name            = "tf_test_rule"
+security_group_name    = "tf_test_rule"
+rds_instance_name      = "tf_test_rule"
+geminidb_instance_name = "tf_test_rule"
+memory_rule_name       = "tf_test_rule"
+source_db_schema       = "your_source_database"
+source_db_table        = "your_source_database_table"
+key_columns            = ["key1","key2"]
+value_columns          = ["value1","value2"]
