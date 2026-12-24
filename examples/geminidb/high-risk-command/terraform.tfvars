@@ -1,0 +1,6 @@
+vpc_name            = "tf_test_command"
+subnet_name         = "tf_test_command"
+security_group_name = "tf_test_command"
+instance_name       = "tf_test_command"
+command_origin_name = "keys"
+command_name        = "test"
