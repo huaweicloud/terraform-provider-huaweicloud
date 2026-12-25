@@ -1,0 +1,8 @@
+vpc_name            = "tf-test-drs-vpc"
+subnet_name         = "tf-test-drs-subnet"
+security_group_name = "tf-test-drs-sg"
+rds1_name           = "tf-test-rds-source"
+rds2_name           = "tf-test-rds-dest"
+db_password         = "YourDBPassword@123"
+job_name            = "tf-test-drs-job"
+cloned_job_name     = "tf-test-drs-job-cloned"
