@@ -1524,7 +1524,7 @@ func setObsBucketLifecycleConfiguration(obsClient *obs.ObsClient, d *schema.Reso
 	output, err := obsClient.GetBucketLifecycleConfiguration(bucket)
 	if err != nil {
 		if obsError, ok := err.(obs.ObsError); ok {
-			if obsError.Code == "NoSuchLifecycleConfiguration" {
+			if obsError.StatusCode == 404 {
 				if err := d.Set("lifecycle_rule", nil); err != nil {
 					return fmt.Errorf("error saving lifecycle configuration of OBS bucket %s: %s", bucket, err)
 				}
